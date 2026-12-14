@@ -1,4 +1,4 @@
-import { replacePlaceholders, sanitizeEmailHtml } from '../utils/sanitize';
+import { replacePlaceholders, sanitizeEmailHtml, formatEmailHtml, htmlToPlainText } from '../utils/sanitize';
 
 export interface RecipientData {
   name?: string;
@@ -19,14 +19,14 @@ export interface SenderData {
 }
 
 /**
- * Build the personalized subject and body for a single recipient.
+ * Build the personalized subject, html, and text fallback for a single recipient.
  */
 export function personalizeEmail(
   subject: string,
   body: string,
   recipient: RecipientData,
   sender: SenderData
-): { subject: string; html: string } {
+): { subject: string; html: string; text: string } {
   const data: Record<string, string> = {
     name: recipient.name || '',
     email: recipient.email || '',
@@ -42,11 +42,16 @@ export function personalizeEmail(
   };
 
   const personalizedSubject = replacePlaceholders(subject, data);
-  const rawHtml = replacePlaceholders(body, data);
-  const sanitizedHtml = sanitizeEmailHtml(rawHtml);
+  const rawText = replacePlaceholders(body, data);
+  const formattedHtml = formatEmailHtml(rawText);
+  const sanitizedHtml = sanitizeEmailHtml(formattedHtml);
+
+  const hasStructuralHtml = /<(p|br|div|table|ul|ol|h[1-6]|blockquote)\b[^>]*>/i.test(rawText);
+  const plainTextFallback = hasStructuralHtml ? htmlToPlainText(rawText) : rawText.replace(/\r\n/g, '\n');
 
   return {
     subject: personalizedSubject,
     html: sanitizedHtml,
+    text: plainTextFallback,
   };
 }

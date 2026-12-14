@@ -36,7 +36,7 @@ router.post('/preview', async (req: AuthRequest, res: Response): Promise<void> =
       linkedin: 'https://linkedin.com/in/johndoe',
     };
 
-    const { subject: personalizedSubject, html } = personalizeEmail(
+    const { subject: personalizedSubject, html, text } = personalizeEmail(
       subject,
       body,
       recipientData,
@@ -47,6 +47,7 @@ router.post('/preview', async (req: AuthRequest, res: Response): Promise<void> =
       to: recipientData.email,
       subject: personalizedSubject,
       html,
+      text,
       recipient: recipientData,
     });
   } catch (err) {

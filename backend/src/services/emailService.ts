@@ -15,6 +15,7 @@ interface SendMailOptions {
   to: string;
   subject: string;
   html: string;
+  text?: string;
   attachments?: Attachment[];
   smtpAccount?: CustomSmtpAccount;
 }
@@ -80,6 +81,7 @@ export async function sendMail(options: SendMailOptions): Promise<void> {
     to: options.to,
     subject: options.subject,
     html: options.html,
+    text: options.text,
     attachments: options.attachments,
   });
 }

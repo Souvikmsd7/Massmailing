@@ -47,4 +47,12 @@ describe('Personalization Service', () => {
     const result = personalizeEmail('Sub', body, { email: 'a@b.com' }, sender);
     expect(result.html).not.toContain('onclick');
   });
+
+  it('formats plain text newlines into HTML paragraph tags for email client rendering', () => {
+    const body = 'Hi Rahul,\n\nI hope you are doing well.\n\nBest regards,\nJohn';
+    const result = personalizeEmail('Subject', body, { email: 'rahul@example.com' }, sender);
+    expect(result.html).toContain('<p style="margin: 0 0 16px 0; line-height: 1.6;">Hi Rahul,</p>');
+    expect(result.html).toContain('<p style="margin: 0 0 16px 0; line-height: 1.6;">I hope you are doing well.</p>');
+    expect(result.html).toContain('Best regards,<br />John');
+  });
 });

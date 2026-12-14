@@ -965,7 +965,7 @@ Best regards,
                 {/* Email body */}
                 <div
                   className="p-6 bg-white text-gray-900 text-sm leading-relaxed"
-                  style={{ minHeight: 200, whiteSpace: 'pre-wrap', fontFamily: 'Arial, sans-serif' }}
+                  style={{ minHeight: 200, fontFamily: 'Arial, sans-serif' }}
                   dangerouslySetInnerHTML={{ __html: previewData.html }}
                 />
               </div>

@@ -120,7 +120,7 @@ export function startWorker(): void {
         : campaign.body;
 
       // 5. Personalize Content
-      const { subject, html: rawHtml } = personalizeEmail(
+      const { subject, html: rawHtml, text } = personalizeEmail(
         rawSubject,
         rawBody,
         {
@@ -161,6 +161,7 @@ export function startWorker(): void {
           to: recipient.email,
           subject,
           html,
+          text,
           attachments,
           smtpAccount: selectedSmtpAccount
             ? {

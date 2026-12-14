@@ -165,6 +165,12 @@ NEXT_PUBLIC_API_URL="http://localhost:4000"
 
 ## 🧠 Career Intelligence
 
+### Phase 3 pgvector configuration
+
+Set `ENABLE_PGVECTOR=true` to require PostgreSQL pgvector for semantic matching. In this mode, failures to write embedding vectors or execute the PostgreSQL `<=>` similarity query are surfaced as errors; the system does not silently fall back to Node.js cosine similarity.
+
+For local/offline tests only, set `ENABLE_PGVECTOR=false` to explicitly allow the existing `Float[]` storage and Node.js cosine fallback.
+
 MassMailer now includes the foundation for an AI-powered Career Intelligence system.
 
 **Phase 1 supports:**
