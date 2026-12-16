@@ -1,7 +1,7 @@
-import { PrismaClient, ProviderStatus, SmtpAccount } from '@prisma/client';
+import { ProviderStatus, SmtpAccount } from '@prisma/client';
+import prisma from '../utils/prisma';
 import { logger } from '../utils/logger';
 
-const prisma = new PrismaClient();
 const DISABLE_DURATION_MS = 15 * 60 * 1000; // 15 minutes temporary disablement
 
 export enum SmtpErrorType {

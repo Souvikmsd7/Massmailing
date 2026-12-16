@@ -6,10 +6,9 @@
  * DOES NOT ask Gemini to determine skill matches.
  */
 
-import { CandidateSkill, Skill, PrismaClient } from '@prisma/client';
+import { CandidateSkill, Skill } from '@prisma/client';
+import prisma from '../../utils/prisma';
 import { normalizeSkillName } from '../career/skillService';
-
-const prisma = new PrismaClient();
 
 export interface MatchedSkillItem {
   candidateSkill: string;
@@ -24,6 +23,8 @@ export interface SkillMatchResult {
   partialSkills: Array<{ candidateSkill: string; jobSkill: string }>;
   skillScore: number;
   coverageRatio: number;
+  skillDataAvailable: boolean;
+  note?: string;
 }
 
 export type CandidateSkillWithSkill = CandidateSkill & { skill: Skill };
@@ -35,6 +36,21 @@ export async function evaluateSkillMatch(
   const matchedSkills: MatchedSkillItem[] = [];
   const missingSkills: string[] = [];
   const partialSkills: Array<{ candidateSkill: string; jobSkill: string }> = [];
+
+  // Deduplicate and normalize job skills
+  const cleanJobSkills = [...new Set(jobSkills.map((s) => s.trim()).filter(Boolean))];
+
+  if (cleanJobSkills.length === 0) {
+    return {
+      matchedSkills: [],
+      missingSkills: [],
+      partialSkills: [],
+      skillScore: 50,
+      coverageRatio: 0,
+      skillDataAvailable: false,
+      note: 'No structured skills listed on job posting; neutral skill baseline applied so overall score is not inflated.',
+    };
+  }
 
   // Build candidate normalized skill maps and ID set
   const candidateMap = new Map<string, string>(); // normalizedLower -> display name
@@ -57,23 +73,9 @@ export async function evaluateSkillMatch(
       })
     : [];
 
-
   const aliasMap = new Map<string, string>(); // aliasLower -> canonical skill name
   for (const aliasRecord of dbAliases) {
     aliasMap.set(aliasRecord.alias.trim().toLowerCase(), aliasRecord.skill.name);
-  }
-
-  // Deduplicate and normalize job skills
-  const cleanJobSkills = [...new Set(jobSkills.map((s) => s.trim()).filter(Boolean))];
-
-  if (cleanJobSkills.length === 0) {
-    return {
-      matchedSkills: [],
-      missingSkills: [],
-      partialSkills: [],
-      skillScore: 100,
-      coverageRatio: 1.0,
-    };
   }
 
   let matchedCount = 0;
@@ -120,5 +122,6 @@ export async function evaluateSkillMatch(
     partialSkills,
     skillScore,
     coverageRatio,
+    skillDataAvailable: true,
   };
 }

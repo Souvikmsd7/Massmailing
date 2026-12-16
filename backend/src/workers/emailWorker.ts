@@ -1,6 +1,7 @@
 import { Queue, Worker, Job } from 'bullmq';
 import IORedis from 'ioredis';
-import { PrismaClient, RecipientStatus, CampaignStatus } from '@prisma/client';
+import { RecipientStatus, CampaignStatus } from '@prisma/client';
+import prisma from '../utils/prisma';
 import { sendMail } from '../services/emailService';
 import { personalizeEmail } from '../services/personalizationService';
 import { sseManager } from '../utils/sse';
@@ -11,7 +12,6 @@ import {
   handleSmtpSuccess,
 } from '../services/smtpService';
 
-const prisma = new PrismaClient();
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 
 function createRedisConnection() {

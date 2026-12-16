@@ -7,13 +7,12 @@
  * - Expose job list/detail queries
  */
 
-import { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { Queue } from 'bullmq';
 import IORedis from 'ioredis';
+import prisma from '../../utils/prisma';
 import { JobDiscoveryInput } from './jobSourceAdapter';
 import { logger } from '../../utils/logger';
-
-const prisma = new PrismaClient();
 
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 

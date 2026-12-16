@@ -1,10 +1,9 @@
 import { Response, Router } from 'express';
 import { AuthRequest } from '../middleware/auth';
 import { personalizeEmail } from '../services/personalizationService';
-import { PrismaClient } from '@prisma/client';
+import prisma from '../utils/prisma';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 // POST /api/email/preview
 router.post('/preview', async (req: AuthRequest, res: Response): Promise<void> => {

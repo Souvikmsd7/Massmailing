@@ -19,7 +19,8 @@
  * Atomic JobMatch Database Upsert
  */
 
-import { PrismaClient, MatchStatus } from '@prisma/client';
+import { MatchStatus } from '@prisma/client';
+import prisma from '../../utils/prisma';
 import { evaluateHardFilters } from './hardFilterService';
 import { evaluateSkillMatch } from './skillMatchService';
 import { evaluateSemanticMatch, calculatePgVectorSimilarity } from './semanticMatchService';
@@ -27,8 +28,6 @@ import { getOrGenerateEmbedding } from '../ai/embeddingService';
 import { generateMatchExplanation } from '../ai/matchExplanationService';
 import { NotFoundError } from '../../utils/errors';
 import { logger } from '../../utils/logger';
-
-const prisma = new PrismaClient();
 
 export interface CalculateMatchOptions {
   forceRecalculate?: boolean;
@@ -108,7 +107,10 @@ Description: ${job.description?.slice(0, 1000) || ''}
     getOrGenerateEmbedding('JOB', jobId, jobText),
   ]);
 
-  const pgVectorSimilarity = await calculatePgVectorSimilarity(candidateProfileId, jobId);
+  let pgVectorSimilarity: number | null = null;
+  if (candidateVector !== null && jobVector !== null) {
+    pgVectorSimilarity = await calculatePgVectorSimilarity(candidateProfileId, jobId);
+  }
   const semanticResult = evaluateSemanticMatch(candidateVector, jobVector, pgVectorSimilarity);
 
   // 7. Overall Score Calculation with Hard Filter Gate
@@ -123,7 +125,7 @@ Description: ${job.description?.slice(0, 1000) || ''}
       failedFilters: hardFilterResult.failedFilters,
     });
   } else {
-    // Eligible — compute weighted compatibility score
+    // Eligible — compute weighted compatibility score (neutral 50 skillScore if job.skills empty; 0 semantic if unavailable)
     const rawOverallScore =
       hardFilterResult.hardFilterScore * 0.30 +
       skillResult.skillScore * 0.45 +
@@ -140,7 +142,9 @@ Description: ${job.description?.slice(0, 1000) || ''}
     hardFilterEligible: hardFilterResult.eligible,
     failedFilters: hardFilterResult.failedFilters,
     skillScore: skillResult.skillScore,
+    skillDataAvailable: skillResult.skillDataAvailable,
     semanticScore: semanticResult.semanticScore,
+    semanticDataAvailable: semanticResult.semanticDataAvailable,
     overallScore,
   });
 

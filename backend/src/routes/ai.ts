@@ -1,5 +1,7 @@
 import { Response, Router } from 'express';
 import { AuthRequest } from '../middleware/auth';
+import { callGeminiJson, GeminiError } from '../services/ai/geminiClient';
+import { logger } from '../utils/logger';
 import { z } from 'zod';
 
 const router = Router();
@@ -9,6 +11,11 @@ const generateSchema = z.object({
   company: z.string().optional().default(''),
   jobDescription: z.string().optional().default(''),
   tone: z.enum(['professional', 'friendly', 'persuasive', 'confident']).optional().default('professional'),
+});
+
+const pitchResponseSchema = z.object({
+  subject: z.string().min(1),
+  body: z.string().min(1),
 });
 
 // POST /api/ai/generate-pitch
@@ -21,11 +28,9 @@ router.post('/generate-pitch', async (req: AuthRequest, res: Response): Promise<
     }
 
     const { role, company, jobDescription, tone } = parsed.data;
-    const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
 
-    if (apiKey) {
-      try {
-        const prompt = `You are an expert tech recruiter outreach consultant.
+    try {
+      const prompt = `You are an expert tech recruiter outreach consultant.
 Write a personalized cold email pitch for a software professional applying for a "${role}" position at "${company || 'your target company'}".
 Tone: ${tone}.
 ${jobDescription ? `Job Description details:\n${jobDescription}\n` : ''}
@@ -38,29 +43,22 @@ Strict requirements:
   "body": "Email body content"
 }`;
 
-        const response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: prompt }] }],
-              generationConfig: { responseMimeType: 'application/json' },
-            }),
-            signal: AbortSignal.timeout(8000),
-          }
-        );
-
-        const aiResponse = (await response.json()) as any;
-        const candidates = aiResponse?.candidates;
-        if (candidates && candidates[0]?.content?.parts[0]?.text) {
-          const text = candidates[0].content.parts[0].text;
-          const result = JSON.parse(text);
-          res.json({ subject: result.subject, body: result.body, source: 'ai' });
-          return;
-        }
-      } catch (aiErr) {
-        console.warn('[AI Pitch] Gemini API fallback triggered:', aiErr instanceof Error ? aiErr.message : aiErr);
+      const raw = await callGeminiJson<unknown>(prompt, { timeoutMs: 10_000, maxRetries: 1 });
+      const aiResult = pitchResponseSchema.safeParse(raw);
+      if (aiResult.success) {
+        res.json({ subject: aiResult.data.subject, body: aiResult.data.body, source: 'ai' });
+        return;
+      }
+      logger.warn('[AI Pitch] Gemini response failed schema validation; using template fallback', {
+        issues: aiResult.error.issues,
+      });
+    } catch (aiErr) {
+      if (aiErr instanceof GeminiError) {
+        logger.warn(`[AI Pitch] Gemini fallback triggered (${aiErr.code}): ${aiErr.message}`);
+      } else {
+        logger.warn('[AI Pitch] Gemini API fallback triggered', {
+          error: aiErr instanceof Error ? aiErr.message : String(aiErr),
+        });
       }
     }
 

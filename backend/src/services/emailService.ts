@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { Attachment } from 'nodemailer/lib/mailer';
+import { decryptSecret } from '../utils/crypto';
 
 export interface CustomSmtpAccount {
   host: string;
@@ -22,6 +23,13 @@ interface SendMailOptions {
 
 let transporter: nodemailer.Transporter | null = null;
 
+function getTlsOptions() {
+  if (process.env.NODE_ENV !== 'production' && process.env.SMTP_ALLOW_INSECURE_TLS === 'true') {
+    return { rejectUnauthorized: false };
+  }
+  return undefined;
+}
+
 function getTransporter(): nodemailer.Transporter {
   if (transporter) return transporter;
 
@@ -34,12 +42,13 @@ function getTransporter(): nodemailer.Transporter {
     throw new Error('SMTP configuration is incomplete. Check SMTP_HOST, SMTP_USER, SMTP_PASSWORD in .env');
   }
 
+  const tls = getTlsOptions();
   transporter = nodemailer.createTransport({
     host,
     port,
     secure: port === 465,
     auth: { user, pass },
-    tls: { rejectUnauthorized: false },
+    ...(tls ? { tls } : {}),
   });
 
   return transporter;
@@ -61,12 +70,15 @@ export async function sendMail(options: SendMailOptions): Promise<void> {
 
   if (options.smtpAccount) {
     const account = options.smtpAccount;
+    const plainPassword = decryptSecret(account.password);
+    const tls = getTlsOptions();
+
     mailTransporter = nodemailer.createTransport({
       host: account.host,
       port: account.port || 587,
       secure: account.secure || account.port === 465,
-      auth: { user: account.username, pass: account.password },
-      tls: { rejectUnauthorized: false },
+      auth: { user: account.username, pass: plainPassword },
+      ...(tls ? { tls } : {}),
     });
     fromName = account.fromName || process.env.SMTP_FROM_NAME || account.username;
     fromEmail = account.fromEmail || account.username;

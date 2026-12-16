@@ -1,21 +1,38 @@
 import { Router, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { SmtpAccount } from '@prisma/client';
 import nodemailer from 'nodemailer';
+import prisma from '../utils/prisma';
+import { encryptSecret } from '../utils/crypto';
 import { AuthRequest } from '../middleware/auth';
+import { logger } from '../utils/logger';
 
 const router = Router();
-const prisma = new PrismaClient();
 
-// GET /api/smtp-accounts - List all SMTP accounts for user
+function toSafeSmtpAccount(account: SmtpAccount) {
+  const { password, ...safeFields } = account;
+  return {
+    ...safeFields,
+    hasPassword: Boolean(password && password.length > 0),
+  };
+}
+
+function getDevTlsOptions() {
+  if (process.env.NODE_ENV !== 'production' && process.env.SMTP_ALLOW_INSECURE_TLS === 'true') {
+    return { rejectUnauthorized: false };
+  }
+  return undefined;
+}
+
+// GET /api/smtp-accounts - List all SMTP accounts for user (never expose password)
 router.get('/', async (req: AuthRequest, res: Response) => {
   try {
     const accounts = await prisma.smtpAccount.findMany({
       where: { userId: req.user!.userId },
       orderBy: { createdAt: 'desc' },
     });
-    res.json({ accounts });
+    res.json({ accounts: accounts.map(toSafeSmtpAccount) });
   } catch (error) {
-    console.error('Error fetching SMTP accounts:', error);
+    logger.error('Error fetching SMTP accounts', { userId: req.user?.userId }, error);
     res.status(500).json({ error: 'Failed to fetch SMTP accounts' });
   }
 });
@@ -28,23 +45,24 @@ router.post('/test', async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ error: 'Host, username, and password are required' });
     }
 
+    const tls = getDevTlsOptions();
     const transporter = nodemailer.createTransport({
       host,
       port: Number(port) || 587,
       secure: Boolean(secure) || Number(port) === 465,
       auth: { user: username, pass: password },
-      tls: { rejectUnauthorized: false },
+      ...(tls ? { tls } : {}),
     });
 
     await transporter.verify();
     res.json({ message: 'SMTP connection test succeeded! credentials are valid.' });
   } catch (error: any) {
-    console.error('SMTP Test Failed:', error);
+    logger.warn('SMTP connection test failed', { userId: req.user?.userId, message: error?.message });
     res.status(400).json({ error: `SMTP Connection Failed: ${error.message || 'Unknown error'}` });
   }
 });
 
-// POST /api/smtp-accounts - Create SMTP account
+// POST /api/smtp-accounts - Create SMTP account (password encrypted at rest)
 router.post('/', async (req: AuthRequest, res: Response) => {
   try {
     const { name, host, port, secure, username, password, fromEmail, fromName, dailyLimit } = req.body;
@@ -52,6 +70,8 @@ router.post('/', async (req: AuthRequest, res: Response) => {
     if (!name || !host || !username || !password || !fromEmail) {
       return res.status(400).json({ error: 'Name, host, username, password, and fromEmail are required' });
     }
+
+    const encryptedPassword = encryptSecret(String(password));
 
     const account = await prisma.smtpAccount.create({
       data: {
@@ -61,7 +81,7 @@ router.post('/', async (req: AuthRequest, res: Response) => {
         port: Number(port) || 587,
         secure: Boolean(secure) || Number(port) === 465,
         username,
-        password,
+        password: encryptedPassword,
         fromEmail,
         fromName: fromName || '',
         dailyLimit: Number(dailyLimit) || 500,
@@ -70,14 +90,14 @@ router.post('/', async (req: AuthRequest, res: Response) => {
       },
     });
 
-    res.status(201).json({ account });
+    res.status(201).json({ account: toSafeSmtpAccount(account) });
   } catch (error) {
-    console.error('Error creating SMTP account:', error);
+    logger.error('Error creating SMTP account', { userId: req.user?.userId }, error);
     res.status(500).json({ error: 'Failed to create SMTP account' });
   }
 });
 
-// PUT /api/smtp-accounts/:id - Update SMTP account
+// PUT /api/smtp-accounts/:id - Update SMTP account (encrypts new password if supplied)
 router.put('/:id', async (req: AuthRequest, res: Response) => {
   try {
     const id = req.params.id as string;
@@ -88,6 +108,9 @@ router.put('/:id', async (req: AuthRequest, res: Response) => {
       return res.status(404).json({ error: 'SMTP account not found' });
     }
 
+    const encryptedPassword =
+      typeof password === 'string' && password.length > 0 ? encryptSecret(password) : undefined;
+
     const updated = await prisma.smtpAccount.update({
       where: { id },
       data: {
@@ -96,7 +119,7 @@ router.put('/:id', async (req: AuthRequest, res: Response) => {
         ...(port !== undefined && { port: Number(port) }),
         ...(secure !== undefined && { secure: Boolean(secure) }),
         ...(username && { username }),
-        ...(password && { password }),
+        ...(encryptedPassword && { password: encryptedPassword }),
         ...(fromEmail && { fromEmail }),
         ...(fromName !== undefined && { fromName }),
         ...(dailyLimit !== undefined && { dailyLimit: Number(dailyLimit) }),
@@ -105,9 +128,9 @@ router.put('/:id', async (req: AuthRequest, res: Response) => {
       },
     });
 
-    res.json({ account: updated });
+    res.json({ account: toSafeSmtpAccount(updated) });
   } catch (error) {
-    console.error('Error updating SMTP account:', error);
+    logger.error('Error updating SMTP account', { userId: req.user?.userId }, error);
     res.status(500).json({ error: 'Failed to update SMTP account' });
   }
 });
@@ -125,7 +148,7 @@ router.delete('/:id', async (req: AuthRequest, res: Response) => {
     await prisma.smtpAccount.delete({ where: { id } });
     res.json({ message: 'SMTP account deleted successfully' });
   } catch (error) {
-    console.error('Error deleting SMTP account:', error);
+    logger.error('Error deleting SMTP account', { userId: req.user?.userId }, error);
     res.status(500).json({ error: 'Failed to delete SMTP account' });
   }
 });

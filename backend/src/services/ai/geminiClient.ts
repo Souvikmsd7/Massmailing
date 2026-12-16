@@ -16,6 +16,10 @@ const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
 const GEMINI_TIMEOUT_MS = 30_000;
 const GEMINI_MAX_RETRIES = 2;
 
+export function getConfiguredGeminiModel(): string {
+  return GEMINI_MODEL;
+}
+
 export class GeminiError extends Error {
   constructor(
     message: string,
@@ -31,11 +35,20 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export interface GeminiCallOptions {
+  timeoutMs?: number;
+  maxRetries?: number;
+}
+
 /**
  * Call Gemini with a text prompt. Returns the raw text response.
  * Retries on transient errors with exponential backoff.
  */
-export async function callGemini(prompt: string, jsonMode = true): Promise<string> {
+export async function callGemini(
+  prompt: string,
+  jsonMode = true,
+  options: GeminiCallOptions = {}
+): Promise<string> {
   if (!GEMINI_API_KEY) {
     throw new GeminiError(
       'GEMINI_API_KEY is not configured',
@@ -43,6 +56,9 @@ export async function callGemini(prompt: string, jsonMode = true): Promise<strin
       false
     );
   }
+
+  const timeoutMs = options.timeoutMs ?? GEMINI_TIMEOUT_MS;
+  const maxRetries = options.maxRetries ?? GEMINI_MAX_RETRIES;
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
 
@@ -53,7 +69,7 @@ export async function callGemini(prompt: string, jsonMode = true): Promise<strin
 
   let lastError: GeminiError | null = null;
 
-  for (let attempt = 0; attempt <= GEMINI_MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (attempt > 0) {
       await sleep(Math.pow(2, attempt) * 500); // 1s, 2s
     }
@@ -63,11 +79,19 @@ export async function callGemini(prompt: string, jsonMode = true): Promise<strin
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
-      if (response.status === 401 || (response.status === 400 && !(await response.clone().text().catch(() => '')).includes('INVALID_ARGUMENT'))) {
-        throw new GeminiError('Invalid or unauthorized Google Gemini API key. Pass a valid API key from https://aistudio.google.com/', 'NO_API_KEY', false);
+      if (
+        response.status === 401 ||
+        response.status === 403 ||
+        (response.status === 400 && !(await response.clone().text().catch(() => '')).includes('INVALID_ARGUMENT'))
+      ) {
+        throw new GeminiError(
+          'Invalid, unauthorized, or restricted Google Gemini API key. Pass a valid API key from https://aistudio.google.com/',
+          'NO_API_KEY',
+          false
+        );
       }
 
       if (response.status === 429) {
@@ -121,8 +145,11 @@ export async function callGemini(prompt: string, jsonMode = true): Promise<strin
  * Call Gemini and parse the response as JSON.
  * Throws GeminiError with code PARSE_ERROR if the response cannot be parsed.
  */
-export async function callGeminiJson<T = unknown>(prompt: string): Promise<T> {
-  const text = await callGemini(prompt, true);
+export async function callGeminiJson<T = unknown>(
+  prompt: string,
+  options: GeminiCallOptions = {}
+): Promise<T> {
+  const text = await callGemini(prompt, true, options);
   try {
     return JSON.parse(text) as T;
   } catch {

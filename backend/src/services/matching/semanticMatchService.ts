@@ -6,10 +6,8 @@
  * Maps cosine similarity [0.0, 1.0] to normalized 0-100 similarity score.
  */
 
-import { PrismaClient } from '@prisma/client';
+import prisma from '../../utils/prisma';
 import { logger } from '../../utils/logger';
-
-const prisma = new PrismaClient();
 
 export function calculateCosineSimilarity(vecA: number[], vecB: number[]): number {
   if (!vecA || !vecB || vecA.length === 0 || vecB.length === 0) {
@@ -75,18 +73,26 @@ export async function calculatePgVectorSimilarity(
   return null;
 }
 
-
 export function evaluateSemanticMatch(
-  candidateVector: number[],
-  jobVector: number[],
+  candidateVector: number[] | null,
+  jobVector: number[] | null,
   pgVectorSimilarity: number | null = null
 ): {
   similarity: number;
   semanticScore: number;
+  semanticDataAvailable: boolean;
 } {
+  if (pgVectorSimilarity === null && (!candidateVector || !jobVector)) {
+    return {
+      similarity: 0,
+      semanticScore: 0,
+      semanticDataAvailable: false,
+    };
+  }
+
   const rawSimilarity = pgVectorSimilarity !== null
     ? pgVectorSimilarity
-    : calculateCosineSimilarity(candidateVector, jobVector);
+    : calculateCosineSimilarity(candidateVector!, jobVector!);
 
   const similarity = Math.max(0, Math.min(1, rawSimilarity));
   const semanticScore = Math.round(similarity * 100);
@@ -94,5 +100,6 @@ export function evaluateSemanticMatch(
   return {
     similarity,
     semanticScore,
+    semanticDataAvailable: true,
   };
 }

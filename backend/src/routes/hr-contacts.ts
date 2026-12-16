@@ -1,5 +1,5 @@
 import { Response, Router } from 'express';
-import { PrismaClient } from '@prisma/client';
+import prisma from '../utils/prisma';
 import { AuthRequest } from '../middleware/auth';
 import { uploadCsv } from '../middleware/upload';
 import { z } from 'zod';
@@ -7,7 +7,6 @@ import Papa from 'papaparse';
 import fs from 'fs';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 const contactSchema = z.object({
   name: z.string().min(1).max(200),

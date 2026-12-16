@@ -61,9 +61,11 @@ describe('SkillMatchService', () => {
     expect(result.skillScore).toBe(75); // 3 matched / 4 total = 75%
   });
 
-  it('handles job with zero skills specified', async () => {
+  it('handles job with zero skills specified using neutral unavailable baseline', async () => {
     const result = await evaluateSkillMatch(mockCandidateSkills, []);
-    expect(result.skillScore).toBe(100);
+    expect(result.skillScore).toBe(50);
+    expect(result.skillDataAvailable).toBe(false);
+    expect(result.note).toBeTruthy();
     expect(result.matchedSkills).toHaveLength(0);
     expect(result.missingSkills).toHaveLength(0);
   });

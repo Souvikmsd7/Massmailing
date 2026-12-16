@@ -1,9 +1,8 @@
 import { Response, Router } from 'express';
 import { AuthRequest } from '../middleware/auth';
-import { PrismaClient, CampaignStatus } from '@prisma/client';
+import prisma from '../utils/prisma';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 // GET /api/dashboard/stats
 router.get('/stats', async (req: AuthRequest, res: Response): Promise<void> => {

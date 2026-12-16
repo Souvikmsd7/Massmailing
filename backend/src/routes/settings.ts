@@ -1,10 +1,9 @@
 import { Response, Router } from 'express';
 import { AuthRequest } from '../middleware/auth';
-import { PrismaClient } from '@prisma/client';
+import prisma from '../utils/prisma';
 import { z } from 'zod';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 const settingsSchema = z.object({
   senderName: z.string().max(100).optional(),

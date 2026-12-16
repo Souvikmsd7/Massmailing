@@ -1,10 +1,10 @@
-import { PrismaClient, CampaignStatus } from '@prisma/client';
+import { CampaignStatus } from '@prisma/client';
+import prisma from '../utils/prisma';
 import { enqueueCampaign } from './emailWorker';
 import { CampaignStateMachine } from '../services/campaignState';
 import { sseManager } from '../utils/sse';
 import { logger } from '../utils/logger';
 
-const prisma = new PrismaClient();
 let schedulerInterval: NodeJS.Timeout | null = null;
 const CHECK_INTERVAL_MS = 30000; // Check every 30 seconds
 

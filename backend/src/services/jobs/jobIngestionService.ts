@@ -16,13 +16,11 @@
  *   3. contentHash           (SHA-256 of title+company+location+description)
  */
 
-import { PrismaClient } from '@prisma/client';
+import prisma from '../../utils/prisma';
 import { RawJob, RawJobSchema } from './jobSourceAdapter';
 import { normalizeJob } from './jobNormalizer';
 import { buildDeduplicatedJob, DeduplicatedJob } from './jobDeduplicator';
 import { logger } from '../../utils/logger';
-
-const prisma = new PrismaClient();
 
 export interface IngestionStats {
   received: number;

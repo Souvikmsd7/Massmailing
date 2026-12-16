@@ -7,6 +7,8 @@ import rateLimit from 'express-rate-limit';
 import { authMiddleware } from './middleware/auth';
 import { errorHandler } from './middleware/errorHandler';
 import { logger } from './utils/logger';
+import { validateJwtConfig } from './utils/jwt';
+import { validateSmtpEncryptionKey } from './utils/crypto';
 
 // Routes
 import authRoutes from './routes/auth';
@@ -36,8 +38,30 @@ import { startJobDiscoveryWorker } from './workers/jobDiscoveryWorker';
 import { startJobMatchingWorker } from './workers/jobMatchingWorker';
 import { startCampaignSchedulerWorker } from './workers/campaignSchedulerWorker';
 
+// Fail fast in production if critical cryptographic secrets are missing or weak
+if (process.env.NODE_ENV === 'production') {
+  validateJwtConfig();
+  validateSmtpEncryptionKey();
+}
+
 const app = express();
 const PORT = process.env.PORT || 4000;
+
+// Trust only the configured reverse-proxy hop/subnet (defaults to loopback, never arbitrary proxies)
+const trustProxyConfig = process.env.TRUST_PROXY?.trim();
+if (trustProxyConfig) {
+  if (/^\d+$/.test(trustProxyConfig)) {
+    app.set('trust proxy', parseInt(trustProxyConfig, 10));
+  } else if (trustProxyConfig.toLowerCase() === 'false') {
+    app.set('trust proxy', false);
+  } else if (trustProxyConfig.toLowerCase() === 'true') {
+    throw new Error('TRUST_PROXY=true is unsafe (trusts arbitrary proxies). Use "loopback", a CIDR, or hop count like "1".');
+  } else {
+    app.set('trust proxy', trustProxyConfig);
+  }
+} else {
+  app.set('trust proxy', 'loopback');
+}
 
 // Security middleware
 app.use(helmet({ crossOriginEmbedderPolicy: false }));
@@ -59,12 +83,6 @@ const limiter = rateLimit({
   message: { error: 'Too many requests, please try again later.' },
 });
 
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 20,
-  message: { error: 'Too many authentication attempts, please try again later.' },
-});
-
 app.use(limiter);
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
@@ -72,11 +90,11 @@ app.use(cookieParser());
 
 // Public routes & Health checks
 app.use('/api/health', healthRoutes);
-app.use('/api/auth', authLimiter, authRoutes);
+app.use('/api/auth', authRoutes);
 app.use('/api/track', trackRoutes);
 
-// Protected routes
-app.use('/api/campaigns', authMiddleware, campaignRoutes);
+// Protected routes (campaigns applies authMiddleware/sseAuthMiddleware per route for SSE ?token= restriction)
+app.use('/api/campaigns', campaignRoutes);
 app.use('/api/contacts', authMiddleware, contactRoutes);
 app.use('/api/email', authMiddleware, emailRoutes);
 app.use('/api/dashboard', authMiddleware, dashboardRoutes);
@@ -104,6 +122,7 @@ app.use(errorHandler);
 
 // Start server
 if (process.env.NODE_ENV !== 'test') {
+  validateJwtConfig();
   app.listen(PORT, () => {
     logger.info(`Server running on http://localhost:${PORT}`);
     startWorker();

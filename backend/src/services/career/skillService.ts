@@ -1,7 +1,6 @@
-import { PrismaClient, Prisma } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
+import prisma from '../../utils/prisma';
 import { logger } from '../../utils/logger';
-
-const prisma = new PrismaClient();
 
 // Type alias for a Prisma transaction client
 type PrismaTx = Omit<PrismaClient, '$connect' | '$disconnect' | '$on' | '$transaction' | '$use' | '$extends'>;

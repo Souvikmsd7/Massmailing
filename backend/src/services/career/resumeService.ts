@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import prisma from '../../utils/prisma';
 /**
  * Safely extract text from PDF buffer, supporting both pdf-parse v1 (function export) and v2 (PDFParse class export).
  */
@@ -34,8 +34,6 @@ import { parseResumeText } from '../ai/resumeParser';
 import { upsertCandidateSkills } from './skillService';
 import { upsertProfile, ensureProfile } from './candidateService';
 import { logger } from '../../utils/logger';
-
-const prisma = new PrismaClient();
 
 const ALLOWED_MIME_TYPES = ['application/pdf'];
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10MB

@@ -1,9 +1,8 @@
 import { Request, Response, Router } from 'express';
-import { PrismaClient } from '@prisma/client';
+import prisma from '../utils/prisma';
 import IORedis from 'ioredis';
 
 const router = Router();
-const prisma = new PrismaClient();
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 
 // GET /api/health

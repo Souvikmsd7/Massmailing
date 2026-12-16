@@ -1,6 +1,7 @@
 import { Response, Router } from 'express';
-import { PrismaClient, CampaignStatus, RecipientStatus } from '@prisma/client';
-import { AuthRequest } from '../middleware/auth';
+import { CampaignStatus, RecipientStatus } from '@prisma/client';
+import prisma from '../utils/prisma';
+import { authMiddleware, sseAuthMiddleware, AuthRequest } from '../middleware/auth';
 import { uploadResume } from '../middleware/upload';
 import { z } from 'zod';
 import { enqueueCampaign, drainCampaignJobs } from '../workers/emailWorker';
@@ -10,7 +11,14 @@ import { logger } from '../utils/logger';
 import { v4 as uuidv4 } from 'uuid';
 
 const router = Router();
-const prisma = new PrismaClient();
+
+// Enforce standard Bearer/Cookie auth on all campaign routes, allowing ?token= ONLY on the SSE progress endpoint
+router.use((req, res, next) => {
+  if (req.method === 'GET' && /^\/[^/]+\/progress$/.test(req.path)) {
+    return sseAuthMiddleware(req as AuthRequest, res, next);
+  }
+  return authMiddleware(req as AuthRequest, res, next);
+});
 
 const createCampaignSchema = z.object({
   name: z.string().min(1).max(200),
@@ -541,17 +549,12 @@ router.get('/:id/export', async (req: AuthRequest, res: Response): Promise<void>
 // GET /api/campaigns/:id/progress (SSE)
 router.get('/:id/progress', async (req: AuthRequest, res: Response): Promise<void> => {
   const id = req.params.id as string;
-  const clientId = uuidv4();
+  const userId = req.user!.userId;
 
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders();
-
+  let campaign;
   try {
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
+    campaign = await prisma.campaign.findFirst({
+      where: { id, userId },
       select: {
         status: true,
         sentCount: true,
@@ -562,12 +565,26 @@ router.get('/:id/progress', async (req: AuthRequest, res: Response): Promise<voi
         clickedCount: true,
       },
     });
-    if (campaign) {
-      res.write(`data: ${JSON.stringify({ type: 'state', ...campaign })}\n\n`);
-    }
-  } catch {
-    /* ignore */
+  } catch (err) {
+    logger.error('[Campaigns] Progress auth check error', { userId, campaignId: id }, err);
+    res.status(500).json({ error: 'Failed to open campaign progress stream' });
+    return;
   }
+
+  if (!campaign) {
+    res.status(404).json({ error: 'Campaign not found' });
+    return;
+  }
+
+  const clientId = uuidv4();
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+
+  res.write(`data: ${JSON.stringify({ type: 'state', ...campaign })}\n\n`);
 
   sseManager.addClient(id, clientId, res);
   req.on('close', () => sseManager.removeClient(id, clientId));

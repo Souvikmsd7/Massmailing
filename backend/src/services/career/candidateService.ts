@@ -1,7 +1,6 @@
 import { PrismaClient } from '@prisma/client';
+import prisma from '../../utils/prisma';
 import { NotFoundError, ForbiddenError } from '../../utils/errors';
-
-const prisma = new PrismaClient();
 
 export interface UpsertCandidateData {
   headline?: string | null;

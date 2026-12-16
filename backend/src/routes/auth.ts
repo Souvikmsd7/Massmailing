@@ -1,6 +1,7 @@
 import { Request, Response, Router } from 'express';
-import { PrismaClient } from '@prisma/client';
-import { comparePassword } from '../utils/hash';
+import rateLimit from 'express-rate-limit';
+import prisma from '../utils/prisma';
+import { comparePassword, hashPassword } from '../utils/hash';
 import {
   signAccessToken,
   signRefreshToken,
@@ -13,7 +14,30 @@ import { v4 as uuidv4 } from 'uuid';
 import { logger } from '../utils/logger';
 
 const router = Router();
-const prisma = new PrismaClient();
+
+const strictAuthLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many authentication attempts, please try again later.' },
+});
+
+const refreshLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many token refresh requests, please try again later.' },
+});
+
+const sessionReadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many session requests, please try again later.' },
+});
 
 const loginSchema = z.object({
   email: z.string().email(),
@@ -24,25 +48,49 @@ const refreshSchema = z.object({
   refreshToken: z.string().optional(),
 });
 
-// Helper for setting HTTP-Only security cookies
-function setAuthCookies(res: Response, accessToken: string, refreshToken: string) {
-  res.cookie('token', accessToken, {
+const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Current password is required'),
+    newPassword: z
+      .string()
+      .min(8, 'New password must be at least 8 characters')
+      .max(128, 'New password must be at most 128 characters'),
+  })
+  .refine((data) => data.currentPassword !== data.newPassword, {
+    message: 'New password must differ from current password',
+    path: ['newPassword'],
+  });
+
+function getAuthCookieBaseOptions() {
+  return {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
+    sameSite: 'lax' as const,
+  };
+}
+
+// Helper for setting HTTP-Only security cookies
+function setAuthCookies(res: Response, accessToken: string, refreshToken: string) {
+  const baseOptions = getAuthCookieBaseOptions();
+  res.cookie('token', accessToken, {
+    ...baseOptions,
     maxAge: 15 * 60 * 1000, // 15 minutes
   });
 
   res.cookie('refreshToken', refreshToken, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
+    ...baseOptions,
     maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
   });
 }
 
+function clearAuthCookies(res: Response) {
+  const baseOptions = getAuthCookieBaseOptions();
+  res.clearCookie('token', baseOptions);
+  res.clearCookie('refreshToken', baseOptions);
+}
+
 // POST /api/auth/login
-router.post('/login', async (req: Request, res: Response): Promise<void> => {
+router.post('/login', strictAuthLimiter, async (req: Request, res: Response): Promise<void> => {
   try {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -100,8 +148,8 @@ router.post('/login', async (req: Request, res: Response): Promise<void> => {
   }
 });
 
-// POST /api/auth/refresh (Obtain new Access Token using Refresh Token with rotation)
-router.post('/refresh', async (req: Request, res: Response): Promise<void> => {
+// POST /api/auth/refresh (Obtain new Access Token using Refresh Token with atomic rotation)
+router.post('/refresh', refreshLimiter, async (req: Request, res: Response): Promise<void> => {
   try {
     const parsed = refreshSchema.safeParse(req.body);
     const refreshToken = req.cookies?.refreshToken || (parsed.success ? parsed.data.refreshToken : null);
@@ -120,57 +168,105 @@ router.post('/refresh', async (req: Request, res: Response): Promise<void> => {
     }
 
     const hashed = hashToken(refreshToken);
-    const existingToken = await prisma.refreshToken.findUnique({
-      where: { tokenHash: hashed },
-    });
+    const now = new Date();
 
-    // Protection against Token Replay Attack: If token is revoked or not found, invalidate entire token family!
-    if (!existingToken || existingToken.isRevoked) {
-      logger.warn('[Security Alert] Token replay detected! Revoking token family', { family: payload.family });
-      await prisma.refreshToken.updateMany({
-        where: { family: payload.family },
+    const rotationResult = await prisma.$transaction(async (tx) => {
+      const existingToken = await tx.refreshToken.findUnique({
+        where: { tokenHash: hashed },
+      });
+
+      // Protection against Token Replay Attack: If token is revoked or not found, invalidate entire token family
+      if (!existingToken || existingToken.isRevoked) {
+        logger.warn('[Security Alert] Token replay detected! Revoking token family', { family: payload.family });
+        await tx.refreshToken.updateMany({
+          where: { family: payload.family },
+          data: { isRevoked: true },
+        });
+        return { status: 'REPLAY' as const };
+      }
+
+      // Validate persisted expiry timestamp
+      if (existingToken.expiresAt <= now) {
+        await tx.refreshToken.updateMany({
+          where: { id: existingToken.id, isRevoked: false },
+          data: { isRevoked: true },
+        });
+        return { status: 'EXPIRED' as const };
+      }
+
+      // Atomically claim the refresh token so concurrent requests cannot rotate the same token twice
+      const claimed = await tx.refreshToken.updateMany({
+        where: {
+          id: existingToken.id,
+          isRevoked: false,
+          expiresAt: { gt: now },
+        },
         data: { isRevoked: true },
       });
-      res.clearCookie('token');
-      res.clearCookie('refreshToken');
+
+      if (claimed.count === 0) {
+        logger.warn('[Security Alert] Concurrent refresh token reuse detected! Revoking token family', {
+          family: payload.family,
+        });
+        await tx.refreshToken.updateMany({
+          where: { family: payload.family },
+          data: { isRevoked: true },
+        });
+        return { status: 'REPLAY' as const };
+      }
+
+      const user = await tx.user.findUnique({ where: { id: payload.userId } });
+      if (!user) {
+        return { status: 'USER_MISSING' as const };
+      }
+
+      const newTokenId = uuidv4();
+      const newAccessToken = signAccessToken({ userId: user.id, email: user.email });
+      const newRefreshToken = signRefreshToken({
+        userId: user.id,
+        email: user.email,
+        family: payload.family,
+        tokenId: newTokenId,
+      });
+
+      const newHashed = hashToken(newRefreshToken);
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+      await tx.refreshToken.create({
+        data: {
+          userId: user.id,
+          tokenHash: newHashed,
+          family: payload.family,
+          expiresAt,
+        },
+      });
+
+      return {
+        status: 'OK' as const,
+        user,
+        newAccessToken,
+        newRefreshToken,
+      };
+    });
+
+    if (rotationResult.status === 'REPLAY') {
+      clearAuthCookies(res);
       res.status(401).json({ error: 'Token reuse detected. Session revoked.' });
       return;
     }
 
-    // Revoke current refresh token
-    await prisma.refreshToken.update({
-      where: { id: existingToken.id },
-      data: { isRevoked: true },
-    });
+    if (rotationResult.status === 'EXPIRED') {
+      clearAuthCookies(res);
+      res.status(401).json({ error: 'Invalid or expired refresh token' });
+      return;
+    }
 
-    const user = await prisma.user.findUnique({ where: { id: payload.userId } });
-    if (!user) {
+    if (rotationResult.status === 'USER_MISSING') {
       res.status(401).json({ error: 'User session invalid' });
       return;
     }
 
-    // Issue rotated new refresh token in the same family
-    const newTokenId = uuidv4();
-    const newAccessToken = signAccessToken({ userId: user.id, email: user.email });
-    const newRefreshToken = signRefreshToken({
-      userId: user.id,
-      email: user.email,
-      family: payload.family,
-      tokenId: newTokenId,
-    });
-
-    const newHashed = hashToken(newRefreshToken);
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
-    await prisma.refreshToken.create({
-      data: {
-        userId: user.id,
-        tokenHash: newHashed,
-        family: payload.family,
-        expiresAt,
-      },
-    });
-
+    const { user, newAccessToken, newRefreshToken } = rotationResult;
     setAuthCookies(res, newAccessToken, newRefreshToken);
 
     const expiresIn = 15 * 60;
@@ -190,25 +286,103 @@ router.post('/refresh', async (req: Request, res: Response): Promise<void> => {
 });
 
 // POST /api/auth/logout
-router.post('/logout', async (req: Request, res: Response): Promise<void> => {
+router.post('/logout', refreshLimiter, async (req: Request, res: Response): Promise<void> => {
   try {
     const refreshToken = req.cookies?.refreshToken || req.body?.refreshToken;
     if (refreshToken) {
       const hashed = hashToken(refreshToken);
-      await prisma.refreshToken.updateMany({
-        where: { tokenHash: hashed },
-        data: { isRevoked: true },
-      }).catch(() => {});
+      await prisma.refreshToken
+        .updateMany({
+          where: { tokenHash: hashed },
+          data: { isRevoked: true },
+        })
+        .catch(() => {});
     }
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
 
-  res.clearCookie('token');
-  res.clearCookie('refreshToken');
+  clearAuthCookies(res);
   res.json({ message: 'Logged out successfully' });
 });
 
+// POST /api/auth/logout-all (Revoke all active refresh-token families for the authenticated user)
+router.post(
+  '/logout-all',
+  refreshLimiter,
+  authMiddleware,
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+      const result = await prisma.refreshToken.updateMany({
+        where: { userId: req.user!.userId, isRevoked: false },
+        data: { isRevoked: true },
+      });
+
+      clearAuthCookies(res);
+      res.json({
+        message: 'All sessions revoked successfully',
+        revokedCount: result.count,
+      });
+    } catch (err) {
+      logger.error('[Auth] Logout-all error', { userId: req.user?.userId }, err);
+      res.status(500).json({ error: 'Failed to revoke sessions' });
+    }
+  }
+);
+
+// POST /api/auth/change-password (Change password and revoke all active sessions)
+router.post(
+  '/change-password',
+  strictAuthLimiter,
+  authMiddleware,
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+      const parsed = changePasswordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten() });
+        return;
+      }
+
+      const { currentPassword, newPassword } = parsed.data;
+      const userId = req.user!.userId;
+
+      const user = await prisma.user.findUnique({ where: { id: userId } });
+      if (!user) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+
+      const valid = await comparePassword(currentPassword, user.passwordHash);
+      if (!valid) {
+        res.status(401).json({ error: 'Current password is incorrect' });
+        return;
+      }
+
+      const newPasswordHash = await hashPassword(newPassword);
+
+      await prisma.$transaction([
+        prisma.user.update({
+          where: { id: userId },
+          data: { passwordHash: newPasswordHash },
+        }),
+        prisma.refreshToken.updateMany({
+          where: { userId, isRevoked: false },
+          data: { isRevoked: true },
+        }),
+      ]);
+
+      clearAuthCookies(res);
+      logger.info('[Auth] Password changed and active sessions revoked', { userId });
+      res.json({ message: 'Password changed successfully. Please sign in again.' });
+    } catch (err) {
+      logger.error('[Auth] Change password error', { userId: req.user?.userId }, err);
+      res.status(500).json({ error: 'Failed to change password' });
+    }
+  }
+);
+
 // GET /api/auth/me (protected)
-router.get('/me', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+router.get('/me', sessionReadLimiter, authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const user = await prisma.user.findUnique({
       where: { id: req.user!.userId },
